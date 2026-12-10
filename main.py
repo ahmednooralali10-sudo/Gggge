@@ -35,20 +35,43 @@ from dashboard_server import bot_state, start_web_dashboard
 
 # ==================== CONFIGURATION ====================
 WEB_HOST = "0.0.0.0"
-WEB_PORT = 20335
+WEB_PORT = int(os.environ.get("PORT", 20335))
 ACCOUNTS_FILE = "accounts.json"
 TOKEN_CACHE_FILE = "token_cache.json"
-DEVICES_FILE = "devices.json"  # 🔥 NEW: Persistent device storage
+DEVICES_FILE = "devices.json"  # ð¥ NEW: Persistent device storage
 TOKEN_CACHE_TTL = 1200
 
-# 🔥 Match control
+# ð¥ Match control
 START_MATCH_INTERVAL = 3.0
 NEW_MATCH_DELAY = 3.0   
 MAX_MATCH_DURATION = 700
 MATCH_IDLE_TIMEOUT = 8.0
-PRIORITY_REGIONS = ["BD","IND", "SG", "TH", "PH", "VN", "MY", "ID", "HK", "TW"]
+PRIORITY_REGIONS = ["ME", "BD", "IND", "SG", "TH", "PH", "VN", "MY", "ID", "HK", "TW"]
+REGION_LANG = {
+    "ME": "ar", "BD": "bn", "IND": "hi", "ID": "id", "VN": "vi",
+    "TH": "th", "PK": "ur", "TW": "zh", "RU": "ru", "SAC": "es",
+    "BR": "pt", "NA": "en", "SG": "en", "US": "en"
+}
+REGION_CLIENT_URLS = {
+    "ME": "https://clientbp.ppmainecoonghj.com",
+    "IND": "https://clientbp.freefireind.in",
+    "BR": "https://client.us.freefiremobile.com",
+    "US": "https://client.us.freefiremobile.com",
+    "NA": "https://client.us.freefiremobile.com",
+    "SAC": "https://client.us.freefiremobile.com",
+}
 
-# 🔥 Cache invalidation thresholds
+def _normalize_server_url(url: Optional[str], region: str = "ME") -> str:
+    reg = str(region or "ME").upper()
+    u = str(url or "").strip().rstrip("/")
+    if reg == "IND":
+        if not u or "client.ind.freefiremobile.com" in u or "ppmainecoonghj.com" in u:
+            return "https://clientbp.freefireind.in"
+    if reg == "ME":
+        return u or "https://clientbp.ppmainecoonghj.com"
+    return u or REGION_CLIENT_URLS.get(reg, "https://clientbp.ppmainecoonghj.com")
+
+# ð¥ Cache invalidation thresholds
 MAX_CONSECUTIVE_PARSE_FAILURES = 5.0     
 NON_MATCH_RECONNECT_DELAY = 1.0       
 
@@ -410,7 +433,7 @@ def _load_token_cache() -> Dict[str, Any]:
         _token_cache_memo_time = now
         return parsed
     except Exception as e:
-        print_error(f"Token cache corrupt → deleting: {e}")
+        print_error(f"Token cache corrupt â deleting: {e}")
         try:
             os.remove(TOKEN_CACHE_FILE)
         except Exception:
@@ -441,7 +464,7 @@ def cache_get(uid: str) -> Optional[Dict]:
     if str(entry.get("account_id", "")).isdigit():
         entry["account_id"] = int(entry["account_id"])
     if not isinstance(entry.get("login_payload_data"), (bytes, bytearray)):
-        print_warning(f"[CACHE] UID {uid} missing payload → invalidating")
+        print_warning(f"[CACHE] UID {uid} missing payload â invalidating")
         cache_invalidate(uid)
         return None
     return entry
@@ -476,13 +499,15 @@ async def get_playstore_version():
     )
     return result.get("version")
 
-async def version_config():
+async def version_config(region: str = "ME"):
+    reg = str(region or "ME").upper()
+    lang = REGION_LANG.get(reg, "ar" if reg == "ME" else "en")
     app_version = await get_playstore_version()
     api_url = (
         "https://version.ggwhitehawk.com/live/ver.php"
         f"?version={app_version}"
-        "&lang=hi&device=android&channel=android"
-        "&appstore=googleplay&region=BD"
+        f"&lang={lang}&device=android&channel=android"
+        f"&appstore=googleplay&region={reg}"
         "&whitelist_version=1.3.0&whitelist_sp_version=1.0.0"
     )
     try:
@@ -679,7 +704,7 @@ async def send_getlogin(data, base_url, token, release_version):
         req_headers = headers.copy()
         req_headers["ReleaseVersion"] = release_version
         req_headers['Authorization'] = f"Bearer {token}"
-        req_headers['Host'] = "clientbp.ppmainecoonghj.com"
+        req_headers['Host'] = base_url.replace("https://", "").replace("http://", "").split("/")[0] or "clientbp.ppmainecoonghj.com"
         response = await client.post(url, headers=req_headers, data=data)
         if response.status_code != 200:
             return None
@@ -722,22 +747,22 @@ async def build_tcp_startup_packet(account_id, token, server_time, key, iv, regi
     encode_token = token.encode()
     encrypted_packet = (await aes_encrypt(encode_token, key, iv)).hex()
     encrypted_packet_length = f"{len(encrypted_packet) // 2:08x}"
-    reg = str(region).upper() if region else "BD"
+    reg = str(region).upper() if region else "ME"
     if typ == 'OnLine':
-        prefix = '7119' if reg == 'BD' else ('7114' if reg == 'IND' else '7115')
+        prefix = '7119' if reg == 'BD' else ('7114' if reg == 'IND' else ('7115' if reg == 'ME' else '7115'))
         return f"{prefix}{uid_hex}{timestamp_hex}00000000{encrypted_packet_length}{encrypted_packet}"
     else:  # ChaT / Informational
-        prefix = '9219' if reg == 'BD' else ('9214' if reg == 'IND' else '9215')
+        prefix = '9219' if reg == 'BD' else ('9214' if reg == 'IND' else ('9215' if reg == 'ME' else '9215'))
         return f"{prefix}{uid_hex}{timestamp_hex}{encrypted_packet_length}{encrypted_packet}"
 
-async def send_keep_alive(region="BD"):
+async def send_keep_alive(region="ME"):
     """Send 2-byte keep-alive pulse to maintain connection in OB55"""
     try:
-        reg = str(region).upper() if region else "BD"
-        ka_hex = "0219" if reg == "BD" else ("0214" if reg == "IND" else "0215")
+        reg = str(region).upper() if region else "ME"
+        ka_hex = "0219" if reg == "BD" else ("0214" if reg == "IND" else ("0215' if reg == 'ME' else '0215"))
         return bytes.fromhex(ka_hex)
     except Exception:
-        return bytes.fromhex("0219")
+        return bytes.fromhex("0215")
 
 
 async def start_game_lone_wolf(region, client_version, writer, key, iv):
@@ -1105,7 +1130,7 @@ async def decode_packet(packet, key, mask=None):
 
 
 # ============================================================
-# play_game — UDP MATCH (FIXED & DNS OPTIMIZED)
+# play_game â UDP MATCH (FIXED & DNS OPTIMIZED)
 # ============================================================
 async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
                     account_id, player_region, client_version, key, iv,
@@ -1145,7 +1170,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
         MAX_IDLE_BEFORE_HELLO_RESEND = 7.0
 
         print_colored(
-            f"🎮 [MATCH #{match_index}] UDP started → {server_ip_port} (DNS: {resolved_ip})",
+            f"ð® [MATCH #{match_index}] UDP started â {server_ip_port} (DNS: {resolved_ip})",
             Colors.MAGENTA
         )
 
@@ -1303,7 +1328,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code,
 
 
 # ============================================================
-# 🔥 functional_lone_wolf — TRUE Parallel + Smart Cache + DNS
+# ð¥ functional_lone_wolf â TRUE Parallel + Smart Cache + DNS
 # ============================================================
 async def functional_lone_wolf(addrs, starter_packet, account_region, client_version,
                                 key, iv, account_id="", account_data=None,
@@ -1348,7 +1373,7 @@ async def functional_lone_wolf(addrs, starter_packet, account_region, client_ver
                             typ='OnLine'
                         )
                     else:
-                        print_warning(f"[FUNCTIONAL] Cache miss for {uid_str} → re-login needed")
+                        print_warning(f"[FUNCTIONAL] Cache miss for {uid_str} â re-login needed")
                         try:
                             if current_account_data.get('auth_uid'):
                                 cache_invalidate(str(current_account_data['auth_uid']))
@@ -1385,7 +1410,7 @@ async def functional_lone_wolf(addrs, starter_packet, account_region, client_ver
                 async def send_start_match():
                     nonlocal search_attempts, last_start_time
                     search_attempts += 1
-                    current_region = "BD"
+                    current_region = str(account_region or "ME").upper()
                     print_info(f"[LONE WOLF] Sending StartMatch #{search_attempts} region: {current_region}")
                     try:
                         await asyncio.sleep(random.uniform(0.3, 0.6))
@@ -1487,7 +1512,7 @@ async def functional_lone_wolf(addrs, starter_packet, account_region, client_ver
                                 match_index = await _inc_match(uid_str)
                                 total = await _get_total_match_count()
                                 print_colored(
-                                    f"🚀 [MATCH #{match_index}] UDP starting → {server_ip_port} (background)",
+                                    f"ð [MATCH #{match_index}] UDP starting â {server_ip_port} (background)",
                                     Colors.CYAN
                                 )
                                 print_success(
@@ -1503,7 +1528,7 @@ async def functional_lone_wolf(addrs, starter_packet, account_region, client_ver
                                         udp_key,
                                         match_code,
                                         effective_acc_id,
-                                        "BD",
+                                        str(account_region or "ME").upper(),
                                         client_version,
                                         current_key,
                                         current_iv,
@@ -1521,8 +1546,8 @@ async def functional_lone_wolf(addrs, starter_packet, account_region, client_ver
                                     pass
 
                                 print_info(
-                                    f"[OFFLINE] {NEW_MATCH_DELAY}s offline → "
-                                    f"reload token → new StartMatch"
+                                    f"[OFFLINE] {NEW_MATCH_DELAY}s offline â "
+                                    f"reload token â new StartMatch"
                                 )
                                 await asyncio.sleep(NEW_MATCH_DELAY)
                                 reconnects = 0
@@ -1533,13 +1558,13 @@ async def functional_lone_wolf(addrs, starter_packet, account_region, client_ver
                                 print_warning(
                                     f"[FUNCTIONAL] Non-match big packet "
                                     f"(#{consecutive_parse_failures}/{MAX_CONSECUTIVE_PARSE_FAILURES}) "
-                                    f"→ reconnecting"
+                                    f"â reconnecting"
                                 )
 
                                 if consecutive_parse_failures >= MAX_CONSECUTIVE_PARSE_FAILURES:
                                     print_error(
                                         f"[FUNCTIONAL] {MAX_CONSECUTIVE_PARSE_FAILURES}x parse failures "
-                                        f"→ invalidating cache for fresh login"
+                                        f"â invalidating cache for fresh login"
                                     )
                                     if current_account_data:
                                         try:
@@ -1584,7 +1609,7 @@ async def functional_lone_wolf(addrs, starter_packet, account_region, client_ver
                         continue
 
             except asyncio.CancelledError:
-                print_warning(f"[FUNCTIONAL] Cancelled — cancelling {len(play_matches)} UDP matches")
+                print_warning(f"[FUNCTIONAL] Cancelled â cancelling {len(play_matches)} UDP matches")
                 for m in play_matches:
                     if not m.done():
                         m.cancel()
@@ -1761,7 +1786,7 @@ async def process_account_uid_pass(uid: str, password: str) -> Optional[Dict]:
         bot_state.register_account(
             uid=acc_id,
             nickname=cached.get('nickname', f"Player_{acc_id}"),
-            region=cached.get('region', 'BD'),
+            region=cached.get('region', 'ME'),
             level=cached.get('level', 1),
             exp=cached.get('exp', 0),
             likes=cached.get('likes', 0)
@@ -1781,14 +1806,15 @@ async def process_account_uid_pass(uid: str, password: str) -> Optional[Dict]:
             return None
         open_id, access_token, platform = tokengrant_response
         
-        # 🔥 1ta id 1ta Device Injection
+        # ð¥ 1ta id 1ta Device Injection
         device_info = get_device_for_account(uid)
         
         login_payload_data = await build_majorlogin_payload(open_id, access_token, platform, client_version, device_info)
         majorlogin_response = await send_majorlogin(login_payload_data, release_version, server_url)
         if majorlogin_response is None:
             return None
-        getlogin_result = await send_getlogin(login_payload_data, majorlogin_response.url, majorlogin_response.token, release_version)
+        norm_url = _normalize_server_url(majorlogin_response.url, majorlogin_response.region or "ME")
+        getlogin_result = await send_getlogin(login_payload_data, norm_url, majorlogin_response.token, release_version)
         if getlogin_result is None:
             return None
         res_proto, dict_res = getlogin_result
@@ -1798,7 +1824,7 @@ async def process_account_uid_pass(uid: str, password: str) -> Optional[Dict]:
         exp = int(get_proto_field(dict_res, 7, 0))
         likes = int(get_proto_field(dict_res, 8, 0))
         nickname = res_proto.nickname or get_proto_field(dict_res, 4, f"Player_{acc_id}")
-        region = majorlogin_response.region or get_proto_field(dict_res, 3, "BD")
+        region = majorlogin_response.region or get_proto_field(dict_res, 3, "ME")
 
         bot_state.register_account(uid=acc_id, nickname=nickname, region=region, level=level, exp=exp, likes=likes)
 
@@ -1820,7 +1846,7 @@ async def process_account_uid_pass(uid: str, password: str) -> Optional[Dict]:
             'informational_addrs': res_proto.informational_addrs or get_proto_field(dict_res, 32),
             'release_version': release_version,
             'client_version': client_version,
-            'server_url': majorlogin_response.url,
+            'server_url': _normalize_server_url(majorlogin_response.url, region),
             'login_payload_data': login_payload_data,
             'auth_type': 'guest',
             'auth_uid': uid,
@@ -1843,7 +1869,7 @@ async def process_account_token(access_token: str) -> Optional[Dict]:
         bot_state.register_account(
             uid=acc_id,
             nickname=cached.get('nickname', f"Player_{acc_id}"),
-            region=cached.get('region', 'BD'),
+            region=cached.get('region', 'ME'),
             level=cached.get('level', 1),
             exp=cached.get('exp', 0),
             likes=cached.get('likes', 0)
@@ -1879,7 +1905,7 @@ async def process_account_token(access_token: str) -> Optional[Dict]:
         if not open_id:
             return None
 
-        # 🔥 1ta id 1ta Device Injection (using unique open_id as the key)
+        # ð¥ 1ta id 1ta Device Injection (using unique open_id as the key)
         device_info = get_device_for_account(open_id)
 
         login_payload_data = await build_majorlogin_payload(open_id, access_token, str(platform), client_version, device_info)
@@ -1890,9 +1916,10 @@ async def process_account_token(access_token: str) -> Optional[Dict]:
         if majorlogin_response is None:
             return None
 
+        norm_url_tok = _normalize_server_url(majorlogin_response.url, majorlogin_response.region or "ME")
         getlogin_result = await send_getlogin(
             login_payload_data,
-            majorlogin_response.url,
+            norm_url_tok,
             majorlogin_response.token,
             release_version
         )
@@ -1905,7 +1932,7 @@ async def process_account_token(access_token: str) -> Optional[Dict]:
         exp = int(get_proto_field(dict_res, 7, 0))
         likes = int(get_proto_field(dict_res, 8, 0))
         nickname = res_proto.nickname or get_proto_field(dict_res, 4, f"Player_{acc_id}")
-        region = majorlogin_response.region or get_proto_field(dict_res, 3, "BD")
+        region = majorlogin_response.region or get_proto_field(dict_res, 3, "ME")
 
         bot_state.register_account(uid=acc_id, nickname=nickname, region=region, level=level, exp=exp, likes=likes)
 
@@ -1927,7 +1954,7 @@ async def process_account_token(access_token: str) -> Optional[Dict]:
             'informational_addrs': res_proto.informational_addrs or get_proto_field(dict_res, 32),
             'release_version': release_version,
             'client_version': client_version,
-            'server_url': majorlogin_response.url,
+            'server_url': _normalize_server_url(majorlogin_response.url, region),
             'login_payload_data': login_payload_data,
             'platform': platform,
             'auth_type': 'token',
@@ -1946,7 +1973,7 @@ async def run_account_worker(account_data: Dict, label: str):
     informational_task = None
     exp_task = None
     try:
-        reg = account_data.get('region', 'BD')
+        reg = account_data.get('region', 'ME')
         tcp_packet_online = await build_tcp_startup_packet(
             account_data['account_id'],
             account_data['token'],
