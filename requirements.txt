@@ -1,0 +1,10 @@
+flask
+gunicorn
+werkzeug
+httpx
+requests
+aiohttp
+google-play-scraper
+protobuf
+protobuf-decoder
+pycryptodome
